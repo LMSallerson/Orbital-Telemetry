@@ -1,0 +1,177 @@
+import { useState, useEffect, useMemo, useRef, Component } from "react";
+import type { ReactNode } from "react";
+import { Canvas, useFrame } from "@react-three/fiber";
+import { OrbitControls, Stars, Line } from "@react-three/drei";
+import * as THREE from "three";
+import * as sat from "satellite.js";
+
+// ─────────────────────────────────────────────────────────────
+// CONFIG
+// ─────────────────────────────────────────────────────────────
+const G = 6.6743e-11;
+const EARTH_MASS = 5.972e24;
+const EARTH_RADIUS_KM = 6371;
+
+const TLE_CATALOG = [
+  {
+    id: "iss",
+    name: "ISS",
+    type: "LEO",
+    orbit: 130,
+    speed: 1.5,
+    color: "#22d3ee",
+    tle1: "1 25544U 98067A   26146.51782528  .00016717  00000+0  10270-3 0  9991",
+    tle2: "2 25544  51.6415  48.3485 0004485 306.3426 178.7736 15.49930735501044",
+  },
+  {
+    id: "hubble",
+    name: "Hubble",
+    type: "LEO",
+    orbit: 190,
+    speed: 1.1,
+    color: "#4ade80",
+    tle1: "1 20580U 90037B   26146.53181735  .00000812  00000+0  36092-4 0  9993",
+    tle2: "2 20580  28.4695 210.5224 0002467 344.8452  15.2434 15.09200835813552",
+  },
+  {
+    id: "noaa",
+    name: "NOAA-15",
+    type: "SSO",
+    orbit: 260,
+    speed: 0.6,
+    color: "#facc15",
+    tle1: "1 25338U 98030A   26146.50876354  .00000082  00000+0  73457-4 0  9995",
+    tle2: "2 25338  98.7419 204.3487 0012066  49.9988 310.2187 14.25908781466284",
+  },
+];
+
+const SATRECS = TLE_CATALOG.map(s => ({
+  ...s,
+  satrec: sat.twoline2satrec(s.tle1, s.tle2),
+}));
+
+// ─────────────────────────────────────────────────────────────
+// MATH HELPERS
+// ─────────────────────────────────────────────────────────────
+function calcVelocity(altKm:number){
+  const r=(EARTH_RADIUS_KM+altKm)*1000;
+  return Math.sqrt((G*EARTH_MASS)/r)/1000;
+}
+
+function calcPeriod(altKm:number){
+  const r=(EARTH_RADIUS_KM+altKm)*1000;
+  return (2*Math.PI*r)/(calcVelocity(altKm)*1000)/60;
+}
+
+function propagateAll(date:Date){
+  const gmst = sat.gstime(date);
+  const out:any = {};
+
+  for(const s of SATRECS){
+    const pv = sat.propagate(s.satrec, date);
+    if(!pv?.position){ out[s.id]=null; continue; }
+
+    const geo = sat.eciToGeodetic(pv.position, gmst);
+
+    out[s.id] = {
+      lat: sat.degreesLat(geo.latitude),
+      lon: sat.degreesLong(geo.longitude),
+      altKm: geo.height,
+    };
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────
+// 3D OBJECTS
+// ─────────────────────────────────────────────────────────────
+
+function Earth(){
+  const ref = useRef<any>(null);
+
+  useFrame(()=>{
+    if(ref.current) ref.current.rotation.y += 0.002;
+  });
+
+  return (
+    <mesh ref={ref}>
+      <sphereGeometry args={[2,64,64]} />
+      <meshStandardMaterial color="#1d4ed8" />
+    </mesh>
+  );
+}
+
+function Satellite({satrec,color}:{satrec:any;color:string}){
+  const ref = useRef<any>(null);
+
+  useFrame(()=>{
+    const pv = sat.propagate(satrec, new Date());
+    if(pv?.position && ref.current){
+      const p = pv.position;
+      ref.current.position.set(p.x*0.00035, p.z*0.00035, p.y*0.00035);
+    }
+  });
+
+  return (
+    <mesh ref={ref}>
+      <sphereGeometry args={[0.1,12,12]} />
+      <meshStandardMaterial color={color} />
+    </mesh>
+  );
+}
+
+function Scene(){
+  return (
+    <Canvas camera={{position:[0,6,14],fov:55}}>
+      <ambientLight intensity={0.4}/>
+      <directionalLight position={[10,10,5]} intensity={1.5}/>
+      <Stars />
+
+      <Earth />
+
+      {SATRECS.map((s)=>(
+        <Satellite key={s.id} satrec={s.satrec} color={s.color} />
+      ))}
+
+      <OrbitControls />
+    </Canvas>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
+// ERROR BOUNDARY
+// ─────────────────────────────────────────────────────────────
+class ErrorBoundary extends Component<{children:ReactNode},{err:boolean}>{
+  state={err:false};
+  componentDidCatch(){ this.setState({err:true}); }
+  render(){
+    return this.state.err ? (
+      <div style={{color:"white",padding:20}}>
+        3D Scene Failed to Load
+      </div>
+    ) : this.props.children;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// APP
+// ─────────────────────────────────────────────────────────────
+export default function App(){
+  const [positions,setPositions] = useState<any>({});
+
+  useEffect(()=>{
+    const id = setInterval(()=>{
+      setPositions(propagateAll(new Date()));
+    },1000);
+
+    return ()=>clearInterval(id);
+  },[]);
+
+  return (
+    <div style={{width:"100vw",height:"100vh",background:"#000"}}>
+      <ErrorBoundary>
+        <Scene />
+      </ErrorBoundary>
+    </div>
+  );
+}
